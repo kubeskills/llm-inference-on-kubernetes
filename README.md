@@ -10,11 +10,10 @@ shorter route; see [Already have a cluster?](#already-have-a-cluster).
 
 ## Status
 
-Work in progress. The CPU workload is validated on kind, and the Linode lab (with
-the GPU workload and teardown) on real hardware; see
-[tested environments](docs/tested-environments.md). **The CPU workload on the Linode
-lab itself has not been run yet**, and an unattended GPU `up` and a real reaper
-deletion are still unproven.
+Work in progress. The from-scratch path is validated end to end on real hardware:
+the Linode lab, the CPU workload on it, and a GPU session with teardown; see
+[tested environments](docs/tested-environments.md). An unattended GPU `up` and a
+real reaper deletion are still unproven.
 
 ## What you will learn
 
