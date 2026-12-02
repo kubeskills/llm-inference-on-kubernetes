@@ -11,6 +11,7 @@ Only environments listed here have been verified. One live environment (kind) ha
 | Linode `us-ord`: 1-node K3s lab (`g6-standard-4`, 4 vCPU / 8 GB, VPC), the README's from-scratch path | v1.36.5+k3s1 | CPU | 1 server node, amd64, Ubuntu 24.04 | local-path | 2026-10-28 | pass | `check-prerequisites.sh`, `apply -k overlays/cpu`, `smoke-test.sh` all passed with `qwen2.5:0.5b`. First start (3.8 GB image pull plus 397 MB model) about 2.5 minutes. Pod used about 454m CPU and 621Mi memory; node memory 22%. Restart reached Ready in 7 s with no model or image re-download. NetworkPolicy enforced on K3s: a pod in `default` was blocked, a same-namespace pod reached the service. First amd64 run of this workload. |
 | Linode `us-ord`: 1-node K3s lab rebuilt from scratch after `pulumi destroy` + `pulumi stack rm` (`g6-standard-4`, VPC), the README steps 1 to 3 run by hand | v1.36.5+k3s1 | CPU | 1 server node, Ubuntu 24.04 | local-path | 2026-12-02 | pass | `check-linode-token.sh`, `pulumi stack init` + `config set`, `pulumi up` (5 resources, 1m32s), `generate-inventory.sh`, `bootstrap.yml` (24 tasks, 0 failed), `validate.yml`, `check-prerequisites.sh`, `apply -k overlays/cpu` and `smoke-test.sh` all passed with `qwen2.5:0.5b` (bounded inference returned a response). Linode handed back the same public IP as the destroyed server; `.lab` host pins had been deleted by hand beforehand, so the stale-pin fix was not exercised. `stack rm` deleted the gitignored `Pulumi.<stack>.yaml`, so its config (`adminCidr`, `serverType`, `sshPublicKey`) had to be set again. Afterwards `playbooks/reaper.yml` was run on the rebuilt server with the dedicated reaper token (11 tasks, 0 failed): the dry run found 0 GPU session instances and the timer was enabled; it was not observed firing, and no real deletion was exercised. Not run this time: the restart and NetworkPolicy checks, any GPU session; startup time was not measured. Steps were run one by one, not as an unattended script. |
 | Linode `us-ord`: the rebuilt 1-node lab plus a `g2-gpu-rtx4000a1-s` GPU worker (session `gpu1`, 1 h) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada, Ubuntu 24.04 | local-path | 2026-12-02 | pass with changes | All 11 GPU checks passed on the second validation run (`llama3.2:3b`, 100% GPU, driver 580.196.07). `up` stopped at the toolkit install (see the GPU rerun section); after the role fix the playbook, the overlay deploy and `validate-gpu.sh` were run by hand. Check 6 failed once (apparently because it ran before the container was up; not confirmed), then passed on rerun. Torn down afterwards (`gpu-session.sh down`, then `verify`: all four checks passed); the stale `llm-gpu-0` Node was left behind and deleted by hand (see the GPU rerun section). |
+| Linode `us-ord`: the second rebuild of the 1-node lab plus a `g2-gpu-rtx4000a1-s` GPU worker (session `gpu2`, 1 h) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada, Ubuntu 24.04 | local-path | 2026-12-02 | pass with changes | `up` ran provisioning, the Ansible playbook (including the pinned toolkit install) and the overlay deploy without a manual resume, then failed its own validation stage on checks 3, 5 and 6 (a timing race, see the gpu2 section). Re-running `validate-gpu.sh` by hand a few minutes later passed 11/11 (`llama3.2:3b`, 100% GPU). The session record stayed `provisioned`, so this is not a clean unattended `up`. Teardown/expiry had not happened when this was written. |
 
 **Result** values: `pass`, `pass with changes`, `fail`.
 
@@ -72,7 +73,9 @@ session on two real nodes running the same K3s version.
 Still not validated, so none of it is claimed:
 
 - **An unattended `up` from start to finish:** the first real run failed twice
-  after provisioning and was resumed by hand (see below); a clean rerun is needed.
+  after provisioning and was resumed by hand; the third (`gpu2`) got through
+  provisioning, Ansible and the deploy on its own but failed its validation
+  stage on a race (see below). A clean run to ACTIVE is still needed.
 - **A real reaper deletion** of an expired instance (only the timer, the units and
   a zero-candidate execute run are verified).
 - GPUs, regions, plans and clusters other than the one above.
@@ -155,6 +158,33 @@ workload's volume.
 Still not validated: an unattended `up` from start to finish (this run was
 resumed by hand again), why the Node object survived `down`, and a real reaper
 deletion.
+
+## GPU session `gpu2`: validation race found 2026-12-02
+
+Second GPU session on the rebuilt lab (reaper reinstalled first), started with
+`gpu-session.sh up` from a real terminal, with the toolkit pin fix already in the
+repo.
+
+**What worked without help:** provisioning, `gpu-session.yml` (the toolkit
+install that failed on `gpu1` completed, the node joined and showed `Ready`) and
+the GPU overlay deploy. This is the furthest `up` has got unattended.
+
+**Bug found (fixed in the repo):**
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `up` failed in its validate stage: check 3 `allocatable nvidia.com/gpu=''`, check 5 `inference pod on ''`, check 6 `pod ... does not have a host assigned`; checks 1, 2, 4, 7 to 11 passed | `validate-gpu.sh` ran seconds after the node joined, before the device plugin registered the GPU and before the pod was scheduled and ready. Checks 7 and 8 passed because the smoke test they call waits for the rollout itself | `validate-gpu.sh` waits (up to 5 minutes) for allocatable GPU on the node, then for the deployment rollout, before any check runs |
+
+Checked afterwards: the node advertised `nvidia.com/gpu=1` and the pod was
+`Running` on it with 0 restarts, about 2 minutes after the node joined. Running
+`validate-gpu.sh` by hand then passed all 11 checks (`GPU VALIDATION PASSED`).
+The same race very likely explains the one-off check-6 failure on `gpu1`.
+
+**What this does not show:** the fix was tested only against an already-running
+cluster (it passed in about 29 s). It has not been exercised on a node that has
+just joined, which is the case it exists for. `up` stopped on the failed
+validation, so the session record stayed `provisioned` and never reached ACTIVE.
+The session's teardown and expiry had not happened when this was written.
 
 ## GPU session teardown: PASSED 2026-10-28
 
