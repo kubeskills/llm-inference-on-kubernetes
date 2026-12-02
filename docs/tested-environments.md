@@ -6,8 +6,10 @@ Only environments listed here have been verified. One live environment (kind) ha
 
 | Environment | Kubernetes version | Path (CPU/GPU) | Nodes / resources | Storage class | Date tested | Result | Notes |
 |---|---|---|---|---|---|---|---|
-| kind v0.30.0 on Docker Desktop 29.6.1 (arm64 host, VM 12 CPU / 8 GB) | v1.34.0 (`kindest/node:v1.34.0`) | CPU | 1 control-plane node | `standard` (rancher.io/local-path) | 2026-10-07 | pass | Fresh cluster `llm-lab`. Restart reused the cache (Ready in 7s, no model re-download). NetworkPolicy enforced: pod in `default` blocked, same-namespace pod allowed. amd64 not tested. |
+| kind v0.30.0 on Docker Desktop 29.6.1 (arm64 host, VM 12 CPU / 8 GB) | v1.34.0 (`kindest/node:v1.34.0`) | CPU | 1 control-plane node | `standard` (rancher.io/local-path) | 2026-10-07 | pass | Fresh cluster `llm-lab`. Restart reused the cache (Ready in 7s, no model re-download). NetworkPolicy enforced: pod in `default` blocked, same-namespace pod allowed. The kind run was arm64; amd64 was first run on the Linode lab (next row). |
 | Linode `us-ord`: 2-node K3s lab (`g6-standard-4` server + `g2-gpu-rtx4000a1-s` GPU worker, VPC) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada (20 GB), Ubuntu 24.04, kernel 6.8.0-134 | local-path | 2026-10-28 | pass with changes | All 11 GPU checks passed. Driver `nvidia-headless-580-server` 580.178.04, toolkit 1.20.1-1, device plugin chart 0.20.1, dcgm-exporter chart 4.8.4, model `llama3.2:3b` (3.1 GB, 100% GPU). Needed two fixes and a manual resume of the first `up` (see GPU section). Teardown (`gpu-session.sh down` + `verify`) was run afterwards and passed (see below); a real reaper deletion was not exercised. |
+| Linode `us-ord`: 1-node K3s lab (`g6-standard-4`, 4 vCPU / 8 GB, VPC), the README's from-scratch path | v1.36.5+k3s1 | CPU | 1 server node, amd64, Ubuntu 24.04 | local-path | 2026-10-28 | pass | `check-prerequisites.sh`, `apply -k overlays/cpu`, `smoke-test.sh` all passed with `qwen2.5:0.5b`. First start (3.8 GB image pull plus 397 MB model) about 2.5 minutes. Pod used about 454m CPU and 621Mi memory; node memory 22%. Restart reached Ready in 7 s with no model or image re-download. NetworkPolicy enforced on K3s: a pod in `default` was blocked, a same-namespace pod reached the service. First amd64 run of this workload. |
+| Linode `us-ord`: 1-node K3s lab rebuilt from scratch after `pulumi destroy` + `pulumi stack rm` (`g6-standard-4`, VPC), the README steps 1 to 3 run by hand | v1.36.5+k3s1 | CPU | 1 server node, Ubuntu 24.04 | local-path | 2026-12-02 | pass | `check-linode-token.sh`, `pulumi stack init` + `config set`, `pulumi up` (5 resources, 1m32s), `generate-inventory.sh`, `bootstrap.yml` (24 tasks, 0 failed), `validate.yml`, `check-prerequisites.sh`, `apply -k overlays/cpu` and `smoke-test.sh` all passed with `qwen2.5:0.5b` (bounded inference returned a response). Linode handed back the same public IP as the destroyed server; `.lab` host pins had been deleted by hand beforehand, so the stale-pin fix was not exercised. `stack rm` deleted the gitignored `Pulumi.<stack>.yaml`, so its config (`adminCidr`, `serverType`, `sshPublicKey`) had to be set again. Not run this time: the reaper install, the restart and NetworkPolicy checks, any GPU session; startup time was not measured. Steps were run one by one, not as an unattended script. |
 
 **Result** values: `pass`, `pass with changes`, `fail`.
 
@@ -62,8 +64,9 @@ For each environment, record whether these succeeded:
 ## Baseline and what is still NOT validated
 
 Baseline is Kubernetes 1.36 via K3s `v1.36.5+k3s1`. Validated: the CPU path on
-kind (v1.34.0), the base lab and reaper install on a real server, and
-(2026-10-28) a full GPU session on two real nodes running the same K3s version.
+kind (v1.34.0), the base lab and reaper install on a real server, the CPU
+workload on that lab (2026-10-28, the README's from-scratch path), and a full GPU
+session on two real nodes running the same K3s version.
 
 Still not validated, so none of it is claimed:
 
@@ -71,9 +74,6 @@ Still not validated, so none of it is claimed:
   after provisioning and was resumed by hand (see below); a clean rerun is needed.
 - **A real reaper deletion** of an expired instance (only the timer, the units and
   a zero-candidate execute run are verified).
-- **The CPU workload on the Linode lab.** The CPU overlay is validated on kind and
-  the lab on Linode (with the GPU workload), but the two have not been run
-  together, even though the README's from-scratch path deploys exactly that.
 - GPUs, regions, plans and clusters other than the one above.
 
 ## GPU lab validation (two nodes, K3s v1.36.5+k3s1): PASSED 2026-10-28
