@@ -148,9 +148,24 @@ check_dcgm() {
   echo "${util##* } util, ${used##* } MiB framebuffer used"
 }
 
+# gpu-session.sh up calls this seconds after the GPU node joins, before the device
+# plugin has registered the GPU and before the pod is scheduled and ready. Wait
+# for both so checks 3, 5 and 6 test the end state, not a race. A timeout is not
+# an error here: the checks below report whatever is actually wrong.
+wait_for_gpu_ready() {
+  local i n
+  for i in $(seq 1 60); do
+    n="$(kc get node "${GPU_NODE}" -o jsonpath='{.status.allocatable.nvidia\.com/gpu}' 2>/dev/null || true)"
+    [[ "${n:-0}" -ge 1 ]] && break
+    sleep 5
+  done
+  kc -n "${NAMESPACE}" rollout status deploy/llm-inference --timeout=900s >/dev/null 2>&1 || true
+}
+
 if [[ -z "${GPU_NODE}" || -z "${CPU_NODE}" ]]; then
   record "nodes" FAIL "need one node labelled ${GPU_LABEL_KEY}=true and one without"
 else
+  wait_for_gpu_ready
   run_check "1 versions-and-ready" check_versions
   run_check "2 gpu-runtimeclass" check_runtimeclass
   run_check "3 gpu-allocatable" check_allocatable
