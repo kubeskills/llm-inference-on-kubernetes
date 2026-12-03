@@ -12,6 +12,7 @@ Only environments listed here have been verified. One live environment (kind) ha
 | Linode `us-ord`: 1-node K3s lab rebuilt from scratch after `pulumi destroy` + `pulumi stack rm` (`g6-standard-4`, VPC), the README steps 1 to 3 run by hand | v1.36.5+k3s1 | CPU | 1 server node, Ubuntu 24.04 | local-path | 2026-12-02 | pass | `check-linode-token.sh`, `pulumi stack init` + `config set`, `pulumi up` (5 resources, 1m32s), `generate-inventory.sh`, `bootstrap.yml` (24 tasks, 0 failed), `validate.yml`, `check-prerequisites.sh`, `apply -k overlays/cpu` and `smoke-test.sh` all passed with `qwen2.5:0.5b` (bounded inference returned a response). Linode handed back the same public IP as the destroyed server; `.lab` host pins had been deleted by hand beforehand, so the stale-pin fix was not exercised. `stack rm` deleted the gitignored `Pulumi.<stack>.yaml`, so its config (`adminCidr`, `serverType`, `sshPublicKey`) had to be set again. Afterwards `playbooks/reaper.yml` was run on the rebuilt server with the dedicated reaper token (11 tasks, 0 failed): the dry run found 0 GPU session instances and the timer was enabled; it was not observed firing, and no real deletion was exercised. Not run this time: the restart and NetworkPolicy checks, any GPU session; startup time was not measured. Steps were run one by one, not as an unattended script. |
 | Linode `us-ord`: the rebuilt 1-node lab plus a `g2-gpu-rtx4000a1-s` GPU worker (session `gpu1`, 1 h) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada, Ubuntu 24.04 | local-path | 2026-12-02 | pass with changes | All 11 GPU checks passed on the second validation run (`llama3.2:3b`, 100% GPU, driver 580.196.07). `up` stopped at the toolkit install (see the GPU rerun section); after the role fix the playbook, the overlay deploy and `validate-gpu.sh` were run by hand. Check 6 failed once (apparently because it ran before the container was up; not confirmed), then passed on rerun. Torn down afterwards (`gpu-session.sh down`, then `verify`: all four checks passed); the stale `llm-gpu-0` Node was left behind and deleted by hand (see the GPU rerun section). |
 | Linode `us-ord`: the second rebuild of the 1-node lab plus a `g2-gpu-rtx4000a1-s` GPU worker (session `gpu2`, 1 h) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada, Ubuntu 24.04 | local-path | 2026-12-02 | pass with changes | `up` ran provisioning, the Ansible playbook (including the pinned toolkit install) and the overlay deploy without a manual resume, then failed its own validation stage on checks 3, 5 and 6 (a timing race, see the gpu2 section). Re-running `validate-gpu.sh` by hand a few minutes later passed 11/11 (`llama3.2:3b`, 100% GPU). The session record stayed `provisioned`, so this is not a clean unattended `up`. Torn down by the operator with `gpu-session.sh down` about 15 minutes after validation, 45 minutes before expiry; `verify` passed all four checks and the Node object was gone without a manual delete. |
+| Linode `us-ord`: the third rebuild of the 1-node lab plus a `g2-gpu-rtx4000a1-s` GPU worker (session `gpu3`, 1 h) | v1.36.5+k3s1 on both nodes | GPU | server + 1x RTX 4000 Ada, Ubuntu 24.04 | local-path | 2026-12-03 | pass | `gpu-session.sh up` ran every stage on its own and the session reached `active`: no manual resume, no failed check. All 11 GPU checks passed on the first validation inside `up` (`llama3.2:3b`, 100% GPU). First `up` to reach ACTIVE; one run, not repeated. The session was left to expire: the reaper deleted the instance about 2.5 minutes after expiry (its first real deletion), and `down` then needed a manual `pulumi refresh` to finish because `pulumi destroy` fails on the already-deleted instance (see the gpu3 section). `verify` passed 4/4; the GPU namespace was still `Terminating` afterwards. |
 
 **Result** values: `pass`, `pass with changes`, `fail`.
 
@@ -72,12 +73,14 @@ session on two real nodes running the same K3s version.
 
 Still not validated, so none of it is claimed:
 
-- **An unattended `up` from start to finish:** the first real run failed twice
-  after provisioning and was resumed by hand; the third (`gpu2`) got through
-  provisioning, Ansible and the deploy on its own but failed its validation
-  stage on a race (see below). A clean run to ACTIVE is still needed.
-- **A real reaper deletion** of an expired instance (only the timer, the units and
-  a zero-candidate execute run are verified).
+- **A repeatable unattended `up`:** the first real run failed twice after
+  provisioning and was resumed by hand; the third (`gpu2`) failed its validation
+  stage on a race; the fourth (`gpu3`, 2026-12-03) ran to ACTIVE with no manual
+  step (see below). That is one clean run. It has not been repeated, and the
+  validation wait has been exercised on a fresh node only once.
+- **Reaper deletion, beyond one instance:** one real deletion has run (`gpu3`,
+  2026-12-03, see below). It has not been repeated, and `down` cannot finish
+  after it without a manual `pulumi refresh`.
 - GPUs, regions, plans and clusters other than the one above.
 
 ## GPU lab validation (two nodes, K3s v1.36.5+k3s1): PASSED 2026-10-28
@@ -195,6 +198,63 @@ instances tagged `llm-gpu-session`. The cluster was back to one node and the
 `llm-gpu-0` Node object was already gone, with no manual `kubectl delete`; the
 only volume left was the CPU workload's. On `gpu1` that Node survived when
 checked; that was probably `down` still running, but it was not established.
+
+## GPU session `gpu3`: first `up` to reach ACTIVE, 2026-12-03
+
+Third GPU session on a rebuilt lab (reaper reinstalled first, CPU workload
+deployed beforehand), started with `gpu-session.sh up` from a real terminal. The
+repo already had the toolkit pin fix and the validation wait described above.
+
+**Result:** `up` ran provisioning, the Ansible playbook, the overlay deploy and
+validation and reported `GPU session gpu3 is ACTIVE and validated`. The session
+record read `active` and named the node `llm-gpu-0`. All 11 checks passed in the
+validation inside `up`, including checks 3, 5 and 6, which failed on `gpu2` the
+same way before the wait existed. No step was resumed by hand. The operator
+pasted only the tail of the output (deploy, validation, summary); the earlier
+stages were not captured here.
+
+Checked independently afterwards, about 4 minutes after the node joined: node
+`llm-gpu-0` `Ready` on v1.36.5+k3s1, the inference pod `Running` with 0 restarts,
+the instance returned 200, and the session read 48 minutes from expiry. `up` had
+reached ACTIVE no later than about 11 minutes after the approval; the exact time
+was not recorded.
+
+**What this does and does not show:** it is the first run of the whole `up` path
+with no manual step, and the first time the validation wait ran on a freshly
+joined node, which is the case it exists for. It is one run on one account. The
+wait is the only change to the validation since `gpu2`, so it is the likely
+reason checks 3, 5 and 6 passed this time, but a single pass does not prove it
+because the race is timing-dependent.
+
+### Expiry: the first real reaper deletion
+
+The operator did not tear the session down; it ran to its 1-hour expiry
+(10:20:40 CET, 09:20:40 UTC). The reaper's journal on the control-plane server
+(UTC) shows its 5-minute timer seeing the session at 09:12:03 ("expires in 8
+min") and 09:17:42 ("expires in 2 min"), then at 09:23:05 `EXPIRED instance
+<id> (<label>) session=gpu3 expired 2 min ago` and at 09:23:06 `deleted <id>
+(verified: GET returns 404)`. That is about 2.5 minutes after expiry, within one
+timer interval. The service runs `gpu-reaper.sh --execute`. The instance
+returned 404 afterwards and no instance carried the session tag. It deleted only
+the instance, as designed, and logged that Pulumi and Kubernetes state needed
+reconciling with `gpu-session.sh down --session gpu3`.
+
+### `down` after a reaper deletion
+
+| Symptom | Cause | Status |
+|---|---|---|
+| `pulumi destroy` in `down` deleted the session firewall, then failed on the instance with `Error deleting Linode instance <id>: [404] Not found`, and `down` exited with "destroy failed; the instance may still be billing" | The reaper had already deleted the instance, but Pulumi state still listed it; destroy cannot delete a resource that is gone | Not fixed in the repo. Worked around by hand with `pulumi refresh --stack <session stack> --yes`, which dropped the missing instance from state only; the second `down` then ran to completion. The script has no refresh step, so every reaper-deleted session will hit this |
+| `down` waited out its 180 s namespace-delete timeout on each run | The script deletes the namespace "while the node is still alive so the volume is cleaned"; after a reaper deletion the node is `NotReady`, so the pod stays `Terminating` | Expected in this case; the script warns and continues |
+
+After the second `down`: the session read `destroyed`, the `llm-gpu-0` Node and
+the Pulumi stack were gone, and `verify` passed all four checks (instance 404, 0
+objects under the session tag, stack gone, base server 200). Not clean: the
+`llm-inference-gpu` namespace was still `Terminating` about 145 minutes after its
+deletion began, holding the pod (stuck `Terminating`, bound to the deleted
+node), the `model-cache` PVC and its PV. None of that bills; it needs manual
+cleanup, which had not been done when this was written. The output of the first
+`down` was seen only as the pasted destroy error, and the first namespace result
+was not captured.
 
 ## GPU session teardown: PASSED 2026-10-28
 
