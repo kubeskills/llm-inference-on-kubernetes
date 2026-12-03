@@ -444,6 +444,14 @@ EOF
       echo "   warning: namespace delete did not finish; continuing (the PV dies with the instance)" >&2
   fi
 
+  # The reaper may already have deleted the instance (expiry), which leaves it in
+  # Pulumi state; destroy then fails with a 404 and the session cannot be closed.
+  # A refresh reconciles state with Linode first. It changes only Pulumi state and
+  # deletes nothing in the cloud. If it fails, destroy still runs and reports.
+  echo ">> refresh stack ${STACK} (drops anything already deleted, such as by the reaper)"
+  pulumi_gpu refresh --stack "${STACK}" --yes --non-interactive ||
+    echo "   warning: refresh failed; continuing to destroy" >&2
+
   echo ">> destroy stack ${STACK} (deletes the instance and firewall)"
   pulumi_gpu destroy --stack "${STACK}" --yes --non-interactive ||
     { echo "!! destroy failed; the instance may still be billing. Re-run: ${0} down --session ${SESSION}" >&2; exit 1; }
