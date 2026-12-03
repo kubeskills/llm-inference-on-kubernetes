@@ -79,8 +79,8 @@ Still not validated, so none of it is claimed:
   step (see below). That is one clean run. It has not been repeated, and the
   validation wait has been exercised on a fresh node only once.
 - **Reaper deletion, beyond one instance:** one real deletion has run (`gpu3`,
-  2026-12-03, see below). It has not been repeated, and `down` cannot finish
-  after it without a manual `pulumi refresh`.
+  2026-12-03, see below). It has not been repeated. `down` needed a manual
+  `pulumi refresh` to finish after it; the script now refreshes first, untested.
 - GPUs, regions, plans and clusters other than the one above.
 
 ## GPU lab validation (two nodes, K3s v1.36.5+k3s1): PASSED 2026-10-28
@@ -243,7 +243,7 @@ reconciling with `gpu-session.sh down --session gpu3`.
 
 | Symptom | Cause | Status |
 |---|---|---|
-| `pulumi destroy` in `down` deleted the session firewall, then failed on the instance with `Error deleting Linode instance <id>: [404] Not found`, and `down` exited with "destroy failed; the instance may still be billing" | The reaper had already deleted the instance, but Pulumi state still listed it; destroy cannot delete a resource that is gone | Not fixed in the repo. Worked around by hand with `pulumi refresh --stack <session stack> --yes`, which dropped the missing instance from state only; the second `down` then ran to completion. The script has no refresh step, so every reaper-deleted session will hit this |
+| `pulumi destroy` in `down` deleted the session firewall, then failed on the instance with `Error deleting Linode instance <id>: [404] Not found`, and `down` exited with "destroy failed; the instance may still be billing" | The reaper had already deleted the instance, but Pulumi state still listed it; destroy cannot delete a resource that is gone | Worked around by hand with `pulumi refresh --stack <session stack> --yes`, which dropped the missing instance from state only; the second `down` then ran to completion. Afterwards `down` was changed to run that refresh before `pulumi destroy` (a failed refresh only warns). **That change has not been run against a real reaper-deleted session**, so it is untested beyond a syntax check |
 | `down` waited out its 180 s namespace-delete timeout on each run | The script deletes the namespace "while the node is still alive so the volume is cleaned"; after a reaper deletion the node is `NotReady`, so the pod stays `Terminating` | Expected in this case; the script warns and continues |
 
 After the second `down`: the session read `destroyed`, the `llm-gpu-0` Node and
